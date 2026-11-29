@@ -1,3 +1,6 @@
+import { parse } from "yaml";
+import { getGitHubAccessToken } from "../getters/get-github-access-token.ts";
+import { TaskEligibility } from "../task-eligibility.ts";
 import { GitHubIssue } from "../github-types.ts";
 import { taskManager } from "../home.ts";
 import { applyAvatarsToIssues, renderGitHubIssues } from "../rendering/render-github-issues.ts";
@@ -9,6 +12,9 @@ import { filterIssuesBySearch } from "../sorting/filter-issues-by-search.ts";
 import { Sorting } from "../sorting/generate-sorting-buttons.ts";
 import { sortIssuesController } from "../sorting/sort-issues-controller.ts";
 import { checkCacheIntegrityAndSyncTasks } from "./cache-integrity.ts";
+
+const eligibility = new TaskEligibility(parse);
+let renderVersion = 0;
 
 type Options = {
   ordering: "normal" | "reverse";
@@ -97,21 +103,30 @@ export async function displayGitHubIssues({
   options?: Options;
   skipAnimation?: boolean;
 } = {}) {
+  const version = ++renderVersion;
   await checkCacheIntegrityAndSyncTasks();
   const cachedTasks = taskManager.getTasks();
   const sortedIssues = sortIssuesController(cachedTasks, sorting, options);
   let sortedAndFiltered = sortedIssues.filter(getProposalsOnlyFilter(isProposalOnlyViewer));
   sortedAndFiltered = filterIssuesByOrganization(sortedAndFiltered);
   sortedAndFiltered = isFilteringAvailableIssues ? filterIssuesByAvailability(sortedAndFiltered) : sortedAndFiltered;
-  renderGitHubIssues(sortedAndFiltered, skipAnimation);
-  applyAvatarsToIssues();
+  await renderEligibleIssues(sortedAndFiltered, skipAnimation, version);
 }
 
-export function searchDisplayGitHubIssues({ searchText, skipAnimation = false }: { searchText: string; skipAnimation?: boolean }) {
+export async function searchDisplayGitHubIssues({ searchText, skipAnimation = false }: { searchText: string; skipAnimation?: boolean }) {
+  const version = ++renderVersion;
   const searchResult = filterIssuesBySearch(searchText);
   let filteredIssues = searchResult.filter(getProposalsOnlyFilter(isProposalOnlyViewer));
   filteredIssues = filterIssuesByOrganization(filteredIssues);
   filteredIssues = isFilteringAvailableIssues ? filterIssuesByAvailability(filteredIssues) : filteredIssues;
-  renderGitHubIssues(filteredIssues, skipAnimation);
+  await renderEligibleIssues(filteredIssues, skipAnimation, version);
+}
+
+async function renderEligibleIssues(issues: GitHubIssue[], skipAnimation: boolean, version: number) {
+  const token = await getGitHubAccessToken();
+  const eligibleIssues = await eligibility.filter(issues, token);
+  // Ignore an older lookup if the user searched or changed filters while it was pending.
+  if (version !== renderVersion) return;
+  renderGitHubIssues(eligibleIssues, skipAnimation);
   applyAvatarsToIssues();
 }

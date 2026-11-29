@@ -33,6 +33,7 @@
     "@octokit/rest": "npm:@octokit/rest@^20.0.2",
     "@octokit/request-error": "npm:@octokit/request-error@^6.1.5",
     "@octokit/plugin-rest-endpoint-methods": "npm:@octokit/plugin-rest-endpoint-methods@^13.2.2",
+    "yaml": "npm:yaml@2.8.1",
     "marked": "npm:marked@^16.4.0",
     "marked-footnote": "npm:marked-footnote@^1.4.0",
     "@eslint/js": "npm:@eslint/js@^9.38.0",

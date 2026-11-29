@@ -1,0 +1,219 @@
+/// <reference lib="deno.ns" />
+import { deepStrictEqual, strictEqual } from "node:assert/strict";
+import { filterIssuesByAvailability } from "../src/home/sorting/filter-issues-by-availability.ts";
+import { sortIssuesByPrice } from "../src/home/sorting/sort-issues-by-price.ts";
+import { TaskEligibility } from "../src/home/task-eligibility.ts";
+import type { GitHubIssue } from "../src/home/github-types.ts";
+
+function issue(number: number, price?: string, repository = "org/repo"): GitHubIssue {
+  return {
+    id: number,
+    node_id: `n${number}`,
+    number,
+    title: "Task",
+    labels: price === undefined ? [] : [price],
+    repository_url: `https://github.com/${repository}`,
+    html_url: `https://github.com/${repository}/issues/${number}`,
+    created_at: "2025-01-01T00:00:00Z",
+    updated_at: "2025-01-01T00:00:00Z",
+  };
+}
+
+function config(price: unknown, plugin = "ubiquity-os-marketplace/command-start-stop@development") {
+  return { plugins: { [plugin]: { with: { taskAccessControl: { contributor: { usdPriceMax: price } } } } } };
+}
+
+const orgConfig = "/repos/org/.github/contents/.github/.ubiquity-os.config.yml";
+const repoConfig = "/repos/org/repo/contents/.github/.ubiquity-os.config.yml";
+const membership = "/user/memberships/orgs/org";
+
+type Reply = { status: number; body?: unknown };
+
+function mockGitHub(replies: Record<string, unknown | Reply>) {
+  const calls: { path: string; headers: Headers }[] = [];
+  function fetcher(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+    const url = new URL(String(input));
+    strictEqual(url.origin, "https://api.github.com");
+    strictEqual(url.search, "");
+    calls.push({ path: url.pathname, headers: new Headers(init?.headers) });
+    const value = replies[url.pathname] ?? { status: 404 };
+    const reply = value !== null && typeof value === "object" && "status" in value ? (value as Reply) : { status: 200, body: value };
+    return Promise.resolve(new Response(JSON.stringify(reply.body ?? null), { status: reply.status }));
+  }
+  return { eligibility: new TaskEligibility(JSON.parse, fetcher), calls };
+}
+
+function numbers(issues: GitHubIssue[]) {
+  return issues.map((task) => task.number);
+}
+
+Deno.test("active organization members bypass contributor caps without reading configs", async () => {
+  const { eligibility, calls } = mockGitHub({ [membership]: { state: "active" } });
+  const tasks = [issue(1, "Price: 10000"), issue(2, "Price: 20000", "org/other")];
+  deepStrictEqual(await eligibility.filter(tasks, "member-session"), tasks);
+  deepStrictEqual(calls.map((call) => call.path), [membership]);
+  strictEqual(calls[0].headers.get("Authorization"), "Bearer member-session");
+});
+
+Deno.test("outside repository collaborators bypass the cap only in their repository", async () => {
+  const { eligibility, calls } = mockGitHub({
+    [membership]: { status: 404 },
+    "/repos/org/repo": { permissions: { push: true } },
+    "/repos/org/other": { permissions: { pull: true } },
+    [orgConfig]: config(100),
+  });
+  const tasks = [issue(1, "Price: 1000"), issue(2, "Price: 1000", "org/other"), issue(3, "Price: 100", "org/other")];
+  deepStrictEqual(numbers(await eligibility.filter(tasks, "outside-collaborator")), [1, 3]);
+  strictEqual(calls.filter((call) => call.path === membership).length, 1);
+  strictEqual(calls.some((call) => call.path === repoConfig), false);
+});
+
+Deno.test("pending members and read-only viewers are subject to the contributor cap", async () => {
+  const { eligibility } = mockGitHub({
+    [membership]: { state: "pending" },
+    "/repos/org/repo": { permissions: { pull: true, push: false } },
+    [orgConfig]: config(100),
+  });
+  deepStrictEqual(numbers(await eligibility.filter([issue(1, "Price: 100"), issue(2, "Price: 101")], "read-only")), [1]);
+});
+
+Deno.test("repository settings override organization settings and prices include decimals and commas", async () => {
+  const { eligibility } = mockGitHub({ [orgConfig]: config(2000), [repoConfig]: config(1000.5) });
+  const tasks = [issue(1, "Price: 1,000.50"), issue(2, "Price: 1,000.51"), issue(3, "Price: 0"), issue(4), issue(5, "Price: invalid")];
+  tasks[0].labels = [{ name: "Price: 1,000.50" }];
+  deepStrictEqual(numbers(await eligibility.filter(tasks, null)), [1, 3, 4]);
+});
+
+Deno.test("unrelated repository overrides retain the organization contributor limit", async () => {
+  const repositorySettings = { plugins: { "ubiquity-os-marketplace/command-start-stop": { with: { maxConcurrentTasks: 2 } } } };
+  const { eligibility } = mockGitHub({ [orgConfig]: config(50), [repoConfig]: repositorySettings });
+  deepStrictEqual(numbers(await eligibility.filter([issue(1, "Price: 50"), issue(2, "Price: 51")], null)), [1]);
+});
+
+Deno.test("zero and negative caps are preserved rather than treated as missing", async () => {
+  const tasks = [issue(1), issue(2, "Price: 0"), issue(3, "Price: 1")];
+  const zero = mockGitHub({ [repoConfig]: config(0) });
+  deepStrictEqual(numbers(await zero.eligibility.filter(tasks, null)), [1, 2]);
+  const negative = mockGitHub({ [orgConfig]: config(-1) });
+  deepStrictEqual(await negative.eligibility.filter(tasks, null), []);
+});
+
+Deno.test("absent task access configuration uses the plugin's unlimited default", async () => {
+  const { eligibility } = mockGitHub({ [repoConfig]: { plugins: { "other/plugin": { with: { usdPriceMax: 1 } } } } });
+  const tasks = [issue(1, "Price: 1000000")];
+  deepStrictEqual(await eligibility.filter(tasks, null), tasks);
+});
+
+Deno.test("worker URL and uses-list configurations are recognized", async () => {
+  const worker = mockGitHub({ [orgConfig]: config(25, "https://command-start-stop.ubiquity.workers.dev/") });
+  deepStrictEqual(numbers(await worker.eligibility.filter([issue(1, "Price: 25"), issue(2, "Price: 26")], null)), [1]);
+  const plugin = { uses: "ubiquity-os-marketplace/command-start-stop@main", with: { taskAccessControl: { contributor: { usdPriceMax: 10 } } } };
+  const list = mockGitHub({ [repoConfig]: { plugins: [plugin] } });
+  deepStrictEqual(numbers(await list.eligibility.filter([issue(1, "Price: 10"), issue(2, "Price: 11")], null)), [1]);
+});
+
+Deno.test("anonymous lookups read public configuration without sending credentials", async () => {
+  const { eligibility, calls } = mockGitHub({ [repoConfig]: config(25) });
+  deepStrictEqual(numbers(await eligibility.filter([issue(1, "Price: 25"), issue(2, "Price: 26")], null)), [1]);
+  strictEqual(calls.length, 2);
+  strictEqual(calls.every((call) => call.headers.get("Authorization") === null), true);
+  strictEqual(calls.every((call) => call.headers.get("Accept") === "application/vnd.github.raw+json"), true);
+});
+
+Deno.test("eligibility and shared organization config are cached across concurrent renders", async () => {
+  const { eligibility, calls } = mockGitHub({ [orgConfig]: config(50) });
+  const tasks = [issue(1, "Price: 50"), issue(2, "Price: 51", "org/other")];
+  const [first, second] = await Promise.all([eligibility.filter(tasks, null), eligibility.filter(tasks, null)]);
+  deepStrictEqual(numbers(first), [1]);
+  deepStrictEqual(second, first);
+  await eligibility.filter(tasks, null);
+  strictEqual(calls.length, 3);
+  strictEqual(calls.filter((call) => call.path === orgConfig).length, 1);
+});
+
+Deno.test("login, account switches and logout invalidate viewer-specific access", async () => {
+  const replies = { [membership]: { state: "active" }, [orgConfig]: config(10) };
+  const { eligibility } = mockGitHub(replies);
+  const tasks = [issue(1, "Price: 100")];
+  deepStrictEqual(await eligibility.filter(tasks, "member-session"), tasks);
+  replies[membership] = { state: "pending" };
+  deepStrictEqual(await eligibility.filter(tasks, "another-session"), []);
+  deepStrictEqual(await eligibility.filter(tasks, null), []);
+  replies[membership] = { state: "active" };
+  deepStrictEqual(await eligibility.filter(tasks, "member-session"), tasks);
+});
+
+Deno.test("cached settings expire so configuration changes can take effect", async () => {
+  const now = Date.now;
+  let time = now();
+  Date.now = () => time;
+  try {
+    const replies = { [repoConfig]: config(10) };
+    const { eligibility } = mockGitHub(replies);
+    const tasks = [issue(1, "Price: 100")];
+    deepStrictEqual(await eligibility.filter(tasks, null), []);
+    replies[repoConfig] = config(100);
+    time += 5 * 60 * 1000;
+    deepStrictEqual(await eligibility.filter(tasks, null), tasks);
+  } finally {
+    Date.now = now;
+  }
+});
+
+Deno.test("rate limits fail closed for only the affected repository and can be retried", async () => {
+  const replies: Record<string, unknown> = { [repoConfig]: { status: 403 }, [orgConfig]: config(100) };
+  const { eligibility } = mockGitHub(replies);
+  const tasks = [issue(1, "Price: 100"), issue(2, "Price: 100", "org/other")];
+  deepStrictEqual(numbers(await eligibility.filter(tasks, null)), [2]);
+  replies[repoConfig] = config(100);
+  deepStrictEqual(await eligibility.filter(tasks, null), tasks);
+});
+
+Deno.test("membership lookup failures never grant collaborator access", async () => {
+  const { eligibility } = mockGitHub({ [membership]: { status: 401 } });
+  deepStrictEqual(await eligibility.filter([issue(1, "Price: 1")], "expired-session"), []);
+});
+
+Deno.test("malformed or invalid settings cannot silently disable gating", async () => {
+  const invalidPlugin = { plugins: { "ubiquity-os-marketplace/command-start-stop": 1 } };
+  for (const invalid of ["invalid config", { plugins: "invalid" }, invalidPlugin, config("100"), config(null)]) {
+    const { eligibility } = mockGitHub({ [repoConfig]: invalid });
+    deepStrictEqual(await eligibility.filter([issue(1, "Price: 1")], null), []);
+  }
+  const eligibility = new TaskEligibility(
+    () => {
+      throw new Error("Invalid YAML");
+    },
+    () => Promise.resolve(new Response("plugins: ["))
+  );
+  deepStrictEqual(await eligibility.filter([issue(1, "Price: 1")], null), []);
+});
+
+Deno.test("repository URLs are validated and API-form URLs use the same access cache", async () => {
+  const { eligibility, calls } = mockGitHub({ [repoConfig]: config(10) });
+  const apiIssue = issue(2, "Price: 10");
+  apiIssue.repository_url = "https://api.github.com/repos/ORG/REPO";
+  const invalid = issue(3, "Price: 1");
+  invalid.repository_url = "https://example.com/org/repo";
+  const tasks = [issue(1, "Price: 11"), apiIssue, invalid];
+  deepStrictEqual(numbers(await eligibility.filter(tasks, null)), [2]);
+  strictEqual(calls.length, 2);
+});
+
+Deno.test("eligibility preserves ordering and cannot be bypassed by showing assigned issues", async () => {
+  const { eligibility } = mockGitHub({ [orgConfig]: config(50) });
+  const tasks = [issue(1, "Price: 50"), issue(2, "Price: 51"), issue(3, "Price: 25"), issue(4)];
+  tasks[0].assigned = true;
+  const sorted = sortIssuesByPrice(tasks);
+  deepStrictEqual(numbers(await eligibility.filter(sorted, null)), [1, 3, 4]);
+  deepStrictEqual(numbers(await eligibility.filter(filterIssuesByAvailability(sorted), null)), [3, 4]);
+});
+
+Deno.test("membership in one organization does not unlock tasks in another", async () => {
+  const { eligibility } = mockGitHub({
+    [membership]: { state: "active" },
+    "/repos/other/.github/contents/.github/.ubiquity-os.config.yml": config(10),
+  });
+  const tasks = [issue(1, "Price: 100"), issue(2, "Price: 100", "other/repo")];
+  deepStrictEqual(numbers(await eligibility.filter(tasks, "member-session")), [1]);
+});
