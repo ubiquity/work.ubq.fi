@@ -5,6 +5,7 @@ import "@supabase/supabase-js";
 import "@octokit/rest";
 import "marked";
 import "marked-footnote";
+import "yaml";
 import { invertColors } from "./plugins/invert-colors.ts";
 import { pwaManifest } from "./plugins/pwa-manifest.ts";
 

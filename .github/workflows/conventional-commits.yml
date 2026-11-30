@@ -9,4 +9,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: ubiquity/action-conventional-commits@master
+        with:
+          fetch-depth: 0
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Check commit messages
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [[ "$BEFORE" =~ ^0+$ ]]; then
+            deno run -A npm:@commitlint/cli --last
+          else
+            deno run -A npm:@commitlint/cli --from "$BEFORE" --to "$GITHUB_SHA"
+          fi
