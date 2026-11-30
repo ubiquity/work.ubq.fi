@@ -12,7 +12,8 @@ export default {
     },
   },
   rules: {
-    "type-enum": [2, "always", ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "style", "test"]],
+    // Automated repair commits use the custom Conventional Commits type "sentinel".
+    "type-enum": [2, "always", ["build", "chore", "ci", "docs", "feat", "fix", "perf", "refactor", "revert", "sentinel", "style", "test"]],
     "type-empty": [2, "never"],
     "subject-empty": [2, "never"],
     "header-max-length": [2, "always", 100],
