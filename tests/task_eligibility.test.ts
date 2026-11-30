@@ -65,7 +65,10 @@ Deno.test("active organization members bypass contributor caps without reading c
   const { eligibility, calls } = mockGitHub({ [membership]: { state: "active" } });
   const tasks = [issue(1, "Price: 10000"), issue(2, "Price: 20000", "org/other")];
   deepStrictEqual(await eligibility.filter(tasks, "member-session"), tasks);
-  deepStrictEqual(calls.map((call) => call.path), [membership]);
+  deepStrictEqual(
+    calls.map((call) => call.path),
+    [membership]
+  );
   strictEqual(calls[0].headers.get("Authorization"), "Bearer member-session");
 });
 
@@ -79,7 +82,10 @@ Deno.test("outside repository collaborators bypass the cap only in their reposit
   const tasks = [issue(1, "Price: 1000"), issue(2, "Price: 1000", "org/other"), issue(3, "Price: 100", "org/other")];
   deepStrictEqual(numbers(await eligibility.filter(tasks, "outside-collaborator")), [1, 3]);
   strictEqual(calls.filter((call) => call.path === membership).length, 1);
-  strictEqual(calls.some((call) => call.path === repoConfig), false);
+  strictEqual(
+    calls.some((call) => call.path === repoConfig),
+    false
+  );
 });
 
 Deno.test("pending members and read-only viewers are subject to the contributor cap", async () => {
@@ -178,8 +184,14 @@ Deno.test("anonymous lookups read public configuration without sending credentia
   const { eligibility, calls } = mockGitHub({ [repoConfig]: config(25) });
   deepStrictEqual(numbers(await eligibility.filter([issue(1, "Price: 25"), issue(2, "Price: 26")], null)), [1]);
   strictEqual(calls.length, 2);
-  strictEqual(calls.every((call) => call.headers.get("Authorization") === null), true);
-  strictEqual(calls.every((call) => call.headers.get("Accept") === "application/vnd.github.raw+json"), true);
+  strictEqual(
+    calls.every((call) => call.headers.get("Authorization") === null),
+    true
+  );
+  strictEqual(
+    calls.every((call) => call.headers.get("Accept") === "application/vnd.github.raw+json"),
+    true
+  );
 });
 
 Deno.test("eligibility and shared organization config are cached across concurrent renders", async () => {

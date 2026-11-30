@@ -13,7 +13,10 @@ type Cache = {
 export class TaskEligibility {
   private _cache?: Cache;
 
-  constructor(private _parseConfig: (text: string) => unknown, private _fetch: typeof fetch = globalThis.fetch) {}
+  constructor(
+    private _parseConfig: (text: string) => unknown,
+    private _fetch: typeof fetch = globalThis.fetch
+  ) {}
 
   public async filter(issues: GitHubIssue[], token: string | null): Promise<GitHubIssue[]> {
     if (!this._cache || this._cache.token !== token || this._cache.expiresAt <= Date.now()) {
