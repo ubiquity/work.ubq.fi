@@ -45,7 +45,7 @@ export class TaskEligibility {
       const maxPrice = repository ? prices.get(repository) : undefined;
       if (maxPrice === undefined) return false;
       const priceLabel = issue.labels.map(getLabelText).find((label) => /^Price:/.test(label));
-      const price = priceLabel ? Number(priceLabel.replace(/^Price:\s*/, "").replace(/,/g, "")) : 0;
+      const price = priceLabel ? Number.parseFloat(priceLabel.replace(/^Price:\s*/, "").replace(/,/g, "")) : 0;
       return Number.isFinite(price) && price <= maxPrice;
     });
   }
@@ -53,26 +53,25 @@ export class TaskEligibility {
   private async _getMaxPrice(repository: string, cache: Cache): Promise<number> {
     const [owner] = repository.split("/");
     const { token } = cache;
+    let isCollaborator = false;
     if (token) {
-      const isMember = await memoize(cache.memberships, owner, async () => {
+      isCollaborator = await memoize(cache.memberships, owner, async () => {
         const membership = await this._getJson(`/user/memberships/orgs/${owner}`, token);
         return isRecord(membership) && membership.state === "active";
       });
-      if (isMember) return Infinity;
-
       // Outside collaborators may have repository access without organization membership.
-      const repo = await this._getJson(`/repos/${repository}`, token);
-      if (
-        isRecord(repo) &&
-        isRecord(repo.permissions) &&
-        (repo.permissions.push === true || repo.permissions.admin === true || repo.permissions.maintain === true)
-      ) {
-        return Infinity;
+      if (!isCollaborator) {
+        const repo = await this._getJson(`/repos/${repository}`, token);
+        isCollaborator =
+          isRecord(repo) &&
+          isRecord(repo.permissions) &&
+          (repo.permissions.push === true || repo.permissions.admin === true || repo.permissions.maintain === true);
       }
     }
 
     const [organizationConfig, repositoryConfig] = await Promise.all([this._getConfig(`${owner}/.github`, cache), this._getConfig(repository, cache)]);
-    return contributorMaxPrice(repositoryConfig) ?? contributorMaxPrice(organizationConfig) ?? Infinity;
+    const role = isCollaborator ? "collaborator" : "contributor";
+    return roleMaxPrice(repositoryConfig, role) ?? roleMaxPrice(organizationConfig, role) ?? Infinity;
   }
 
   private async _getJson(path: string, token: string): Promise<unknown> {
@@ -126,7 +125,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function contributorMaxPrice(config: unknown): number | undefined {
+function roleMaxPrice(config: unknown, role: "contributor" | "collaborator"): number | undefined {
   if (config === null || config === undefined) return undefined;
   if (!isRecord(config)) throw new Error("Invalid Ubiquity configuration");
   const plugins = config.plugins;
@@ -158,15 +157,15 @@ function contributorMaxPrice(config: unknown): number | undefined {
     let price: unknown;
     if (access.usdPriceMax !== undefined) {
       if (!isRecord(access.usdPriceMax)) throw new Error("Invalid task price limits");
-      price = access.usdPriceMax.contributor;
+      price = access.usdPriceMax[role];
     } else {
-      const contributor = access.contributor;
-      if (contributor === undefined) return undefined;
-      if (!isRecord(contributor)) throw new Error("Invalid contributor settings");
-      price = contributor.usdPriceMax;
+      const settings = access[role];
+      if (settings === undefined) return undefined;
+      if (!isRecord(settings)) throw new Error(`Invalid ${role} settings`);
+      price = settings.usdPriceMax;
     }
     if (price === undefined) return undefined;
-    if (typeof price !== "number" || Number.isNaN(price)) throw new Error("Invalid contributor price limit");
+    if (typeof price !== "number" || Number.isNaN(price)) throw new Error(`Invalid ${role} price limit`);
     return price;
   }
   return undefined;

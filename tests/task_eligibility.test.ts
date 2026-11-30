@@ -19,18 +19,18 @@ function issue(number: number, price?: string, repository = "org/repo"): GitHubI
   };
 }
 
-function config(price: unknown, plugin = "ubiquity-os-marketplace/command-start-stop@development") {
-  return { plugins: { [plugin]: { with: { taskAccessControl: { contributor: { usdPriceMax: price } } } } } };
+function config(price: unknown, plugin = "ubiquity-os-marketplace/command-start-stop@development", collaboratorPrice?: unknown) {
+  return { plugins: { [plugin]: { with: { taskAccessControl: { contributor: { usdPriceMax: price }, collaborator: { usdPriceMax: collaboratorPrice } } } } } };
 }
 
-function usesConfig(price: unknown, plugin = "https://ubiquity-os-command-start-stop-main.ubiquity.workers.dev") {
+function usesConfig(price: unknown, plugin = "https://ubiquity-os-command-start-stop-main.ubiquity.workers.dev", collaboratorPrice?: unknown) {
   return {
     plugins: [
       { uses: [{ plugin: "ubiquity-os-marketplace/daemon-pricing@main" }] },
       {
         uses: [
           { plugin: "ubiquity-os-marketplace/command-wallet@main", with: { taskAccessControl: { usdPriceMax: { contributor: 0 } } } },
-          { plugin, with: { taskAccessControl: { usdPriceMax: { contributor: price } } } },
+          { plugin, with: { taskAccessControl: { usdPriceMax: { contributor: price, collaborator: collaboratorPrice } } } },
         ],
       },
     ],
@@ -61,31 +61,109 @@ function numbers(issues: GitHubIssue[]) {
   return issues.map((task) => task.number);
 }
 
-Deno.test("active organization members bypass contributor caps without reading configs", async () => {
-  const { eligibility, calls } = mockGitHub({ [membership]: { state: "active" } });
-  const tasks = [issue(1, "Price: 10000"), issue(2, "Price: 20000", "org/other")];
+Deno.test("active organization members use unlimited access when collaborator caps are absent", async () => {
+  const { eligibility, calls } = mockGitHub({ [membership]: { state: "active" }, [orgConfig]: config(100) });
+  const tasks = [issue(1, "Price: 10000 USD"), issue(2, "Price: 20000 USD", "org/other")];
   deepStrictEqual(await eligibility.filter(tasks, "member-session"), tasks);
   deepStrictEqual(
-    calls.map((call) => call.path),
-    [membership]
+    calls.map((call) => call.path).sort(),
+    [membership, orgConfig, repoConfig, "/repos/org/other/contents/.github/.ubiquity-os.config.yml"].sort()
   );
   strictEqual(calls[0].headers.get("Authorization"), "Bearer member-session");
 });
 
-Deno.test("outside repository collaborators bypass the cap only in their repository", async () => {
+Deno.test("outside repository collaborators bypass contributor caps only in their repository", async () => {
   const { eligibility, calls } = mockGitHub({
     [membership]: { status: 404 },
     "/repos/org/repo": { permissions: { push: true } },
     "/repos/org/other": { permissions: { pull: true } },
     [orgConfig]: config(100),
   });
-  const tasks = [issue(1, "Price: 1000"), issue(2, "Price: 1000", "org/other"), issue(3, "Price: 100", "org/other")];
+  const tasks = [issue(1, "Price: 1000 USD"), issue(2, "Price: 1000 USD", "org/other"), issue(3, "Price: 100 USD", "org/other")];
   deepStrictEqual(numbers(await eligibility.filter(tasks, "outside-collaborator")), [1, 3]);
   strictEqual(calls.filter((call) => call.path === membership).length, 1);
-  strictEqual(
-    calls.some((call) => call.path === repoConfig),
-    false
-  );
+  strictEqual(calls.filter((call) => call.path === repoConfig).length, 1);
+});
+
+Deno.test("USD-suffixed prices are eligible within each viewer role limit", async () => {
+  for (const token of [null, "contributor", "member", "collaborator"]) {
+    const { eligibility } = mockGitHub({
+      [membership]: { state: token === "member" ? "active" : "pending" },
+      "/repos/org/repo": { permissions: { push: token === "collaborator" } },
+      [repoConfig]: usesConfig(1600, undefined, 1600),
+    });
+    const tasks = [issue(1, "Price: 1600 USD"), issue(2, "Price: 1601 USD"), issue(3), issue(4, "Price: invalid USD"), issue(5, "Price: 1,600.01 USD")];
+    tasks[2].labels = [{ name: "Price: 1,600.00 USD" }];
+    deepStrictEqual(numbers(await eligibility.filter(tasks, token)), [1, 3], token ?? "anonymous");
+  }
+});
+
+Deno.test("organization members respect repository and organization collaborator caps", async () => {
+  const { eligibility } = mockGitHub({
+    [membership]: { state: "active" },
+    [orgConfig]: usesConfig(10, undefined, 2000),
+    [repoConfig]: usesConfig(5, undefined, 1000.5),
+  });
+  const tasks = [issue(1, "Price: 1,000.50"), issue(2, "Price: 1,000.51"), issue(3, "Price: 2000", "org/other"), issue(4, "Price: 2001", "org/other")];
+  deepStrictEqual(numbers(await eligibility.filter(tasks, "member-session")), [1, 3]);
+});
+
+Deno.test("outside collaborators respect finite limits only in writable repositories", async () => {
+  for (const permission of ["push", "admin", "maintain"]) {
+    const { eligibility } = mockGitHub({
+      "/repos/org/repo": { permissions: { [permission]: true } },
+      "/repos/org/other": { permissions: { pull: true } },
+      [orgConfig]: usesConfig(25, undefined, 100),
+      [repoConfig]: usesConfig(10, undefined, 50),
+    });
+    const tasks = [
+      issue(1, "Price: 50"),
+      issue(2, "Price: 51"),
+      issue(3, "Price: 100", "org/other"),
+      issue(4, "Price: 25", "org/other"),
+      issue(5, "Price: 26", "org/other"),
+    ];
+    deepStrictEqual(numbers(await eligibility.filter(tasks, "collaborator-session")), [1, 4], permission);
+  }
+});
+
+Deno.test("repository contributor-only settings retain organization collaborator limits", async () => {
+  const { eligibility } = mockGitHub({
+    [membership]: { state: "active" },
+    [orgConfig]: usesConfig(10, undefined, 100),
+    [repoConfig]: usesConfig(1000),
+  });
+  deepStrictEqual(numbers(await eligibility.filter([issue(1, "Price: 100"), issue(2, "Price: 101")], "member-session")), [1]);
+});
+
+Deno.test("legacy role-based settings apply collaborator limits", async () => {
+  const { eligibility } = mockGitHub({
+    [membership]: { state: "active" },
+    [orgConfig]: config(10, undefined, 200),
+    [repoConfig]: config(5, undefined, 100),
+  });
+  const tasks = [issue(1, "Price: 100"), issue(2, "Price: 101"), issue(3, "Price: 200", "org/other"), issue(4, "Price: 201", "org/other")];
+  deepStrictEqual(numbers(await eligibility.filter(tasks, "member-session")), [1, 3]);
+});
+
+Deno.test("zero and negative collaborator limits are enforced", async () => {
+  for (const price of [0, -1]) {
+    for (const token of ["member", "collaborator"]) {
+      const { eligibility } = mockGitHub({
+        [membership]: { state: token === "member" ? "active" : "pending" },
+        "/repos/org/repo": { permissions: { push: true } },
+        [repoConfig]: usesConfig(100, undefined, price),
+      });
+      deepStrictEqual(numbers(await eligibility.filter([issue(1), issue(2, "Price: 0"), issue(3, "Price: 1")], token)), price === 0 ? [1, 2] : []);
+    }
+  }
+});
+
+Deno.test("invalid collaborator limits cannot silently disable gating", async () => {
+  for (const price of ["100", null, NaN]) {
+    const { eligibility } = mockGitHub({ [membership]: { state: "active" }, [repoConfig]: usesConfig(100, undefined, price) });
+    deepStrictEqual(await eligibility.filter([issue(1, "Price: 1")], "member-session"), []);
+  }
 });
 
 Deno.test("pending members and read-only viewers are subject to the contributor cap", async () => {
@@ -120,7 +198,7 @@ Deno.test("zero and negative caps are preserved rather than treated as missing",
 
 Deno.test("absent task access configuration uses the plugin's unlimited default", async () => {
   const { eligibility } = mockGitHub({ [repoConfig]: { plugins: { "other/plugin": { with: { usdPriceMax: 1 } } } } });
-  const tasks = [issue(1, "Price: 1000000")];
+  const tasks = [issue(1, "Price: 1000000 USD")];
   deepStrictEqual(await eligibility.filter(tasks, null), tasks);
 });
 
