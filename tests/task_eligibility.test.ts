@@ -23,6 +23,20 @@ function config(price: unknown, plugin = "ubiquity-os-marketplace/command-start-
   return { plugins: { [plugin]: { with: { taskAccessControl: { contributor: { usdPriceMax: price } } } } } };
 }
 
+function usesConfig(price: unknown, plugin = "https://ubiquity-os-command-start-stop-main.ubiquity.workers.dev") {
+  return {
+    plugins: [
+      { uses: [{ plugin: "ubiquity-os-marketplace/daemon-pricing@main" }] },
+      {
+        uses: [
+          { plugin: "ubiquity-os-marketplace/command-wallet@main", with: { taskAccessControl: { usdPriceMax: { contributor: 0 } } } },
+          { plugin, with: { taskAccessControl: { usdPriceMax: { contributor: price } } } },
+        ],
+      },
+    ],
+  };
+}
+
 const orgConfig = "/repos/org/.github/contents/.github/.ubiquity-os.config.yml";
 const repoConfig = "/repos/org/repo/contents/.github/.ubiquity-os.config.yml";
 const membership = "/user/memberships/orgs/org";
@@ -110,6 +124,54 @@ Deno.test("worker URL and uses-list configurations are recognized", async () => 
   const plugin = { uses: "ubiquity-os-marketplace/command-start-stop@main", with: { taskAccessControl: { contributor: { usdPriceMax: 10 } } } };
   const list = mockGitHub({ [repoConfig]: { plugins: [plugin] } });
   deepStrictEqual(numbers(await list.eligibility.filter([issue(1, "Price: 10"), issue(2, "Price: 11")], null)), [1]);
+});
+
+Deno.test("nested uses lists recognize deployed plugin URLs and repository references", async () => {
+  for (const plugin of [
+    "https://ubiquity-os-command-start-stop-main.ubiquity.workers.dev",
+    "https://ubiquity-os-command-start-stop-main.ubiquity.workers.dev/",
+    "https://ubiquity-os-command-start-stop.azurewebsites.net",
+    "https://ubiquity-os-command-start-stop.azurewebsites.net/",
+    "ubiquity-os-marketplace/command-start-stop@main",
+  ]) {
+    const { eligibility } = mockGitHub({ [orgConfig]: usesConfig(25, plugin) });
+    const tasks = [issue(1, "Price: 25"), issue(2, "Price: 26")];
+    deepStrictEqual(numbers(await eligibility.filter(tasks, null)), [1], plugin);
+    deepStrictEqual(numbers(await eligibility.filter(tasks, "contributor-session")), [1], plugin);
+  }
+});
+
+Deno.test("nested repository settings override organization settings only in their repository", async () => {
+  const { eligibility } = mockGitHub({
+    [orgConfig]: usesConfig(100, "https://ubiquity-os-command-start-stop.azurewebsites.net"),
+    [repoConfig]: usesConfig(25),
+  });
+  const tasks = [issue(1, "Price: 25"), issue(2, "Price: 26"), issue(3, "Price: 100", "org/other"), issue(4, "Price: 101", "org/other")];
+  deepStrictEqual(numbers(await eligibility.filter(tasks, "contributor-session")), [1, 3]);
+});
+
+Deno.test("nested repository settings without a contributor cap retain the organization limit", async () => {
+  const repositorySettings = {
+    plugins: [{ uses: [{ plugin: "ubiquity-os-marketplace/command-start-stop@main", with: { taskAccessControl: { usdPriceMax: { collaborator: 1000 } } } }] }],
+  };
+  const { eligibility } = mockGitHub({ [orgConfig]: usesConfig(25), [repoConfig]: repositorySettings });
+  deepStrictEqual(numbers(await eligibility.filter([issue(1, "Price: 25"), issue(2, "Price: 26")], null)), [1]);
+});
+
+Deno.test("nested zero and negative caps gate contributors but not organization collaborators", async () => {
+  const tasks = [issue(1), issue(2, "Price: 0"), issue(3, "Price: 1")];
+  for (const price of [0, -1]) {
+    const { eligibility } = mockGitHub({ [membership]: { state: "active" }, [repoConfig]: usesConfig(price) });
+    deepStrictEqual(numbers(await eligibility.filter(tasks, null)), price === 0 ? [1, 2] : []);
+    deepStrictEqual(await eligibility.filter(tasks, "member-session"), tasks);
+  }
+});
+
+Deno.test("invalid nested contributor caps cannot silently disable gating", async () => {
+  for (const price of ["100", null, NaN]) {
+    const { eligibility } = mockGitHub({ [repoConfig]: usesConfig(price) });
+    deepStrictEqual(await eligibility.filter([issue(1, "Price: 1")], null), []);
+  }
 });
 
 Deno.test("anonymous lookups read public configuration without sending credentials", async () => {

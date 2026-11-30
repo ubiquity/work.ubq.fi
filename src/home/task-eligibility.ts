@@ -129,19 +129,39 @@ function contributorMaxPrice(config: unknown): number | undefined {
   const plugins = config.plugins;
   if (plugins === undefined) return undefined;
   if (!isRecord(plugins) && !Array.isArray(plugins)) throw new Error("Invalid plugins configuration");
-  const entries = Array.isArray(plugins) ? plugins.map((plugin) => [isRecord(plugin) ? plugin.uses : undefined, plugin]) : Object.entries(plugins);
+  const entries: [unknown, unknown][] = Array.isArray(plugins)
+    ? plugins.flatMap((group): [unknown, unknown][] => {
+        if (!isRecord(group)) return [];
+        // Ubiquity configurations group plugin settings inside uses lists.
+        if (Array.isArray(group.uses)) {
+          return group.uses.map((plugin) => [isRecord(plugin) ? plugin.plugin : undefined, plugin]);
+        }
+        return [[group.uses, group]];
+      })
+    : Object.entries(plugins);
   for (const [name, plugin] of entries) {
-    if (typeof name !== "string" || !/(?:^|\/)command-start-stop(?:@[^/]+)?$|^https:\/\/command-start-stop\.[^/]+\/?$/.test(name)) continue;
+    if (
+      typeof name !== "string" ||
+      !/(?:^|\/)command-start-stop(?:@[^/]+)?$|^https:\/\/(?:ubiquity-os-)?command-start-stop(?:-[\w-]+)?\.[^/]+\/?$/.test(name)
+    ) {
+      continue;
+    }
     if (!isRecord(plugin)) throw new Error("Invalid command-start-stop configuration");
     if (plugin.with === undefined) return undefined;
     if (!isRecord(plugin.with)) throw new Error("Invalid command-start-stop settings");
     const access = plugin.with.taskAccessControl;
     if (access === undefined) return undefined;
     if (!isRecord(access)) throw new Error("Invalid task access control");
-    const contributor = access.contributor;
-    if (contributor === undefined) return undefined;
-    if (!isRecord(contributor)) throw new Error("Invalid contributor settings");
-    const price = contributor.usdPriceMax;
+    let price: unknown;
+    if (access.usdPriceMax !== undefined) {
+      if (!isRecord(access.usdPriceMax)) throw new Error("Invalid task price limits");
+      price = access.usdPriceMax.contributor;
+    } else {
+      const contributor = access.contributor;
+      if (contributor === undefined) return undefined;
+      if (!isRecord(contributor)) throw new Error("Invalid contributor settings");
+      price = contributor.usdPriceMax;
+    }
     if (price === undefined) return undefined;
     if (typeof price !== "number" || Number.isNaN(price)) throw new Error("Invalid contributor price limit");
     return price;
