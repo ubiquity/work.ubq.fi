@@ -1,0 +1,14 @@
+name: Set up Deno for CI
+description: Restore the dependency cache and set up the Deno 2 toolchain.
+
+runs:
+  using: composite
+  steps:
+    - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2.0.5
+      with:
+        deno-version: v2.x
+        cache: true
+        # Each job loads a different subset of dependencies.
+        cache-hash: ${{ github.job }}-${{ hashFiles('**/deno.lock', '**/deno.json', '**/deno.jsonc', '**/package.json') }}
+    - run: deno --version
+      shell: bash
