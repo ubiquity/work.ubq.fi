@@ -37,7 +37,8 @@
     "npm:marked@^16.4.0": "16.4.1",
     "npm:prettier@*": "3.2.5",
     "npm:prettier@3.2.5": "3.2.5",
-    "npm:voyageai@*": "0.0.8"
+    "npm:voyageai@*": "0.0.8",
+    "npm:yaml@2.8.1": "2.8.1"
   },
   "jsr": {
     "@deno/deployctl@1.13.1": {
