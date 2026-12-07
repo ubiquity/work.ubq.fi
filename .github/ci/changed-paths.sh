@@ -13,16 +13,14 @@ if [[ $event == pull_request ]]; then
 fi
 
 files=false
-build=false
 test=false
-smoke=false
+runtime=false
 knip=false
 
 run_all() {
   files=true
-  build=true
   test=true
-  smoke=true
+  runtime=true
   knip=true
 }
 
@@ -42,7 +40,7 @@ if [[ -n $base && -n $head ]] && git diff --name-only --no-renames -z "$range" -
         ;;
       functions/*|server.ts|serve.ts)
         test=true
-        smoke=true
+        runtime=true
         knip=true
         ;;
       *)
@@ -59,8 +57,7 @@ fi
 
 {
   printf 'files=%s\n' "$files"
-  printf 'build=%s\n' "$build"
   printf 'test=%s\n' "$test"
-  printf 'smoke=%s\n' "$smoke"
+  printf 'runtime=%s\n' "$runtime"
   printf 'knip=%s\n' "$knip"
 } >> "$GITHUB_OUTPUT"

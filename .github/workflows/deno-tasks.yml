@@ -24,9 +24,8 @@ jobs:
     timeout-minutes: 5
     outputs:
       files: ${{ steps.paths.outputs.files }}
-      build: ${{ steps.paths.outputs.build }}
       test: ${{ steps.paths.outputs.test }}
-      smoke: ${{ steps.paths.outputs.smoke }}
+      runtime: ${{ steps.paths.outputs.runtime }}
       knip: ${{ steps.paths.outputs.knip }}
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +41,7 @@ jobs:
 
   build:
     needs: changes
-    if: ${{ needs.changes.outputs.build == 'true' }}
+    if: ${{ needs.changes.outputs.runtime == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -52,62 +51,9 @@ jobs:
       - uses: ./.github/actions/setup-ci-deno
       - name: Run build
         run: deno task build
-
-  check:
-    needs: changes
-    if: ${{ needs.changes.outputs.files == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-deno
-      - name: Run check
-        run: deno task check
-
-  cspell:
-    needs: changes
-    if: ${{ needs.changes.outputs.files == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-deno
-      - name: Run cspell
-        run: deno task cspell
-
-  test:
-    needs: changes
-    if: ${{ needs.changes.outputs.test == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-deno
-      - name: Run test
-        run: deno test -A --no-check
-
-  serve-smoke:
-    needs: changes
-    if: ${{ needs.changes.outputs.smoke == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: ./.github/actions/setup-ci-deno
       - name: Run serve-smoke
         run: |
           set -euo pipefail
-          echo "Building assets before server smoke test..."
-          deno task build
-
           echo "Starting server on ephemeral port..."
           PORT=0 deno task serve &
           srv_pid=$!
@@ -142,9 +88,9 @@ jobs:
           # Give it a moment to exit
           sleep 1
 
-  knip:
+  check:
     needs: changes
-    if: ${{ needs.changes.outputs.knip == 'true' }}
+    if: ${{ needs.changes.outputs.files == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -152,5 +98,25 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-ci-deno
-      - name: Run knip
+        id: deno
+      - name: Run check
+        run: deno task check
+      - name: Run cspell
+        if: ${{ !cancelled() && steps.deno.outcome == 'success' }}
+        run: deno task cspell
+      - name: Run knip (files + exports)
+        if: ${{ !cancelled() && steps.deno.outcome == 'success' && needs.changes.outputs.knip == 'true' }}
         run: deno task knip
+
+  test:
+    needs: changes
+    if: ${{ needs.changes.outputs.test == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-ci-deno
+      - name: Run test
+        run: deno test -A --no-check

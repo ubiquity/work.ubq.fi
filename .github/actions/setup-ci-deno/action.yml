@@ -8,7 +8,6 @@ runs:
       with:
         deno-version: v2.x
         cache: true
-        # Each job loads a different subset of dependencies.
-        cache-hash: ${{ github.job }}-${{ hashFiles('**/deno.lock', '**/deno.json', '**/deno.jsonc', '**/package.json') }}
+        cache-hash: ${{ hashFiles('**/deno.lock', '**/deno.json', '**/deno.jsonc', '**/package.json') }}
     - run: deno --version
       shell: bash

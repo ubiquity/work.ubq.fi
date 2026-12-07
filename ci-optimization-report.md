@@ -3,7 +3,7 @@
 ## Checklist
 
 - [x] Read repository guidance, workflows, and their dependencies. Record the baseline.
-- [x] Gate the Deno checks and reduce dependency setup time.
+- [x] Gate the Deno checks, consolidate shared setup, and cache dependencies.
 - [x] Filter deployment pushes and bound the remaining jobs.
 - [ ] Validate every workflow and document the savings.
 
