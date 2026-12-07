@@ -3,10 +3,16 @@ name: Conventional Commits
 on:
   push:
 
+permissions: {}
+
+concurrency:
+  group: conventional-commits-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   conventional-commits:
     name: Conventional Commits
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
       - uses: ubiquity/action-conventional-commits@master

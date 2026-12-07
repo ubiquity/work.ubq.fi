@@ -3,15 +3,32 @@ name: Cloudflare Deploy
 on:
   push:
     branches: [development]
+    paths-ignore:
+      - README.md
+      - AGENTS.md
+      - ci-optimization-report.md
+      - .github/pull_request_template.md
+      - .github/workflows/conventional-commits.yml
+      - .github/workflows/deno-tasks.yml
+      - .github/actions/setup-ci-deno/action.yml
+      - .github/ci/changed-paths.sh
+      - tests/**
   workflow_dispatch:
+
+concurrency:
+  group: cloudflare-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       HAS_CF_TOKEN: ${{ secrets.CF_WORKERS_DEPLOY_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: oven-sh/setup-bun@v2
       - uses: denoland/setup-deno@v2
         with:

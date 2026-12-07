@@ -4,7 +4,7 @@
 
 - [x] Read repository guidance, workflows, and their dependencies. Record the baseline.
 - [x] Gate the Deno checks and reduce dependency setup time.
-- [ ] Filter deployment pushes and bound the remaining jobs.
+- [x] Filter deployment pushes and bound the remaining jobs.
 - [ ] Validate every workflow and document the savings.
 
 ## Baseline inventory
